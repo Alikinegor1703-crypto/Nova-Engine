@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Nova Engine</title>
+<style>
+:root{--bg:#1b1e28;--p:#242836;--l:#363c50;--t:#e4e7f2;--m:#929ab4;--a:#8b7cf6;--lw:220px;--rw:250px;--bh:130px}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--bg);color:var(--t);font:13px system-ui,sans-serif}
+#app{display:flex;flex-direction:column;height:100%;height:100dvh;padding-bottom:env(safe-area-inset-bottom)}
+button,input,select{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--l);border-radius:6px;padding:5px 8px;min-width:0}
+button{cursor:pointer;background:var(--p);white-space:nowrap}
+button.on,button:hover{border-color:var(--a)}
+header,#tools{display:flex;gap:4px;padding:5px;background:var(--p);border-bottom:1px solid var(--l);overflow-x:auto;flex:none;align-items:center}
+header b{margin:0 8px;white-space:nowrap}header button{border-color:transparent}
+#main{flex:1;display:flex;min-height:0;position:relative}
+aside{background:var(--p);overflow:auto;padding:8px;flex:none}
+#left{width:var(--lw)}#right{width:var(--rw)}
+#center{flex:1;display:flex;flex-direction:column;min-width:0}
+#view{flex:1;position:relative;min-height:0;overflow:hidden}
+canvas{position:absolute;width:100%;height:100%;touch-action:none}
+.sp{flex:none;background:var(--l);touch-action:none;width:6px;cursor:col-resize}
+#sb{width:auto;height:8px;cursor:row-resize}
+#bottom{height:var(--bh);flex:none;overflow:auto;background:var(--p);padding:6px}
+.row{display:flex;gap:4px;margin:4px 0;align-items:center}.row label{width:90px;flex:none;color:var(--m)}.row input,.row select{flex:1}
+.item{padding:7px;border-radius:6px;cursor:pointer;display:flex;justify-content:space-between;gap:6px}
+.item.on{background:#8b7cf644}
+h3{margin:2px 0 8px;font-size:13px}
+#menu{position:fixed;display:none;flex-direction:column;background:var(--p);border:1px solid var(--l);border-radius:8px;padding:4px;z-index:20;max-height:75%;overflow:auto}
+#menu button{text-align:left;border-color:transparent}
+.hide{display:none!important}
+@media(max-width:760px){#left,#right{position:absolute;top:0;bottom:0;z-index:5;width:min(78vw,280px);box-shadow:0 0 24px #000a}#left{left:0}#right{right:0}#sl,#sr{display:none}input,select{font-size:16px}}
+</style></head><body>
+<div id="app">
+<header id="top"><b>✦ <span id="pname"></span></b></header>
+<div id="tools"></div>
+<div id="main">
+<aside id="left"></aside><div class="sp" id="sl"></div>
+<div id="center"><div id="view"><canvas id="cv"></canvas></div><div class="sp" id="sb"></div><div id="bottom"></div></div>
+<div class="sp" id="sr"></div><aside id="right"></aside>
+</div></div>
+<div id="menu"></div>
+<input type="file" id="fp" class="hide">
+<script>
+"use strict";
+/* ===== Ресурсы ===== */
+const Resources={data:{},images:{},
+ add(name,url){const id='r'+Date.now().toString(36);this.data[id]={name,url};return id},
+ image(id){const r=this.data[id];if(!r)return null;let i=this.images[id];if(!i){i=this.images[id]=new Image();i.onload=()=>Engine.dirty=true;i.src=r.url}return i.complete&&i.naturalWidth?i:null}};
+
+/* ===== Объекты: новый тип = одна запись в реестре ===== */
+const Types={
+ empty:{label:'Пустой объект',icon:'✛',draw(c,o,editor){if(!editor)return;c.strokeStyle='#929ab4';c.strokeRect(-o.w/2,-o.h/2,o.w,o.h);c.beginPath();c.moveTo(-8,0);c.lineTo(8,0);c.moveTo(0,-8);c.lineTo(0,8);c.stroke()}},
+ sprite:{label:'Спрайт',icon:'▣',draw(c,o){const i=Resources.image(o.res);if(i)c.drawImage(i,-o.w/2,-o.h/2,o.w,o.h);else{c.fillStyle=o.color;c.fillRect(-o.w/2,-o.h/2,o.w,o.h);c.strokeStyle='#fff';c.beginPath();c.moveTo(-o.w/2,o.h/2);c.lineTo(0,-o.h/4);c.lineTo(o.w/2,o.h/2);c.stroke()}}},
+ text:{label:'Текст',icon:'T',draw(c,o){c.fillStyle=o.color;c.font=o.h*.7+'px system-ui';c.textAlign='center';c.textBaseline='middle';c.fillText(o.text,0,0,o.w)}},
+ rect:{label:'Прямоугольник',icon:'■',draw(c,o){c.fillStyle=o.color;c.fillRect(-o.w/2,-o.h/2,o.w,o.h)}},
+ circle:{label:'Круг',icon:'●',draw(c,o){c.fillStyle=o.color;c.beginPath();c.ellipse(0,0,o.w/2,o.h/2,0,0,7);c.fill()}}};
+const Objects={create(type,x,y,n){return{id:'o'+Date.now().toString(36)+Math.random().toString(36).slice(2,6),type,name:Types[type].label+' '+n,x,y,w:type==='text'?220:100,h:type==='text'?48:100,rot:0,visible:true,alpha:1,color:{sprite:'#4b8fd6',text:'#ffffff',rect:'#8b7cf6',circle:'#f0a94b'}[type]||'#929ab4',text:'Текст',res:''}}};
+
+/* ===== Сцена ===== */
+class Scene{
+ constructor(d={}){this.name=d.name||'Главная сцена';this.width=d.width||1280;this.height=d.height||720;this.objects=(d.objects||[]).filter(o=>Types[o.type]).map(o=>({...o}))}
+ find(id){return this.objects.find(o=>o.id===id)}
+ remove(id){this.objects=this.objects.filter(o=>o.id!==id)}
+}
+
+/* ===== Движок: рендер и цикл, ничего не знает об интерфейсе ===== */
+const Engine={dirty:true,systems:[],
+ render(c,scene,cam,W,H,dpr,editor,sel){
+  c.setTransform(dpr,0,0,dpr,0,0);c.fillStyle='#12141b';c.fillRect(0,0,W,H);
+  c.translate(W/2,H/2);c.scale(cam.z,cam.z);c.translate(-cam.x,-cam.y);
+  c.fillStyle='#1d212d';c.fillRect(0,0,scene.width,scene.height);
+  if(editor&&editor.grid){let s=32;while(s*cam.z<16)s*=2;
+   const x0=cam.x-W/2/cam.z,x1=cam.x+W/2/cam.z,y0=cam.y-H/2/cam.z,y1=cam.y+H/2/cam.z;c.beginPath();
+   for(let x=Math.floor(x0/s)*s;x<x1;x+=s){c.moveTo(x,y0);c.lineTo(x,y1)}
+   for(let y=Math.floor(y0/s)*s;y<y1;y+=s){c.moveTo(x0,y);c.lineTo(x1,y)}
+   c.strokeStyle='#ffffff12';c.lineWidth=1/cam.z;c.stroke()}
+  c.save();if(!editor){c.beginPath();c.rect(0,0,scene.width,scene.height);c.clip()}
+  for(const o of scene.objects){if(!o.visible)continue;c.save();c.translate(o.x,o.y);c.rotate(o.rot*Math.PI/180);c.globalAlpha=o.alpha;c.lineWidth=1.5;Types[o.type].draw(c,o,!!editor);c.restore()}
+  c.restore();
+  if(editor){c.strokeStyle='#8b7cf6';c.lineWidth=2/cam.z;c.strokeRect(0,0,scene.width,scene.height);
+   const o=scene.find(sel);if(o){c.translate(o.x,o.y);c.rotate(o.rot*Math.PI/180);c.strokeStyle='#5ee6c4';c.strokeRect(-o.w/2,-o.h/2,o.w,o.h)}}
+ },
+ hit(scene,x,y){for(let i=scene.objects.length-1;i>=0;i--){const o=scene.objects[i];if(!o.visible)continue;const a=-o.rot*Math.PI/180,dx=x-o.x,dy=y-o.y;if(Math.abs(dx*Math.cos(a)-dy*Math.sin(a))<=o.w/2&&Math.abs(dx*Math.sin(a)+dy*Math.cos(a))<=o.h/2)return o}},
+ update(scene,dt){for(const s of this.systems)s(scene,dt)}
+};
+
+/* ===== Редактор ===== */
+const $=s=>document.querySelector(s),cv=$('#cv'),ctx=cv.getContext('2d');
+const el=(tag,props={},...kids)=>{const e=Object.assign(document.createElement(tag),props);e.append(...kids);return e};
+let project='Nova Engine',scene=new Scene(),sel=null,cam={x:640,y:360,z:.5},grid=true,snap=false,tool='select',mode='edit',play=null,time=0,tab='log',hist=[],redo=[],logs=[],W=1,H=1,dpr=1,renaming=null;
+const log=m=>{logs.push(new Date().toLocaleTimeString()+'  '+m);if(logs.length>80)logs.shift();bottom()};
+const ser=()=>JSON.stringify({project,scene,resources:Resources.data});
+const store=()=>{try{localStorage.setItem('nova1',ser())}catch(e){log('Автосохранение недоступно, используйте Файл → Сохранить')}};
+function apply(s){const d=JSON.parse(s);if(!d.scene||!Array.isArray(d.scene.objects))throw Error('это не проект Nova');project=d.project||'Nova Engine';scene=new Scene(d.scene);Resources.data=d.resources||{};Resources.images={};if(!scene.find(sel))sel=null}
+function commit(){const s=ser();if(s!==hist[hist.length-1]){hist.push(s);if(hist.length>50)hist.shift();redo=[];store()}}
+function undo(){if(hist.length<2)return;redo.push(hist.pop());apply(hist[hist.length-1]);store();refresh()}
+function again(){if(!redo.length)return;const s=redo.pop();hist.push(s);apply(s);store();refresh()}
+function add(type){stop();const o=Objects.create(type,Math.round(cam.x),Math.round(cam.y),scene.objects.length+1);scene.objects.push(o);sel=o.id;commit();refresh();log('Создан: '+o.name)}
+function del(){if(!scene.find(sel))return;stop();scene.remove(sel);sel=null;commit();refresh()}
+function dup(){const o=scene.find(sel);if(!o)return;stop();const n={...o,id:Objects.create(o.type,0,0,0).id,name:o.name+' копия',x:o.x+24,y:o.y+24};scene.objects.push(n);sel=n.id;commit();refresh()}
+function rename(){if(!scene.find(sel))return;renaming=sel;show('left',true);tree()}
+function fit(){cam={x:scene.width/2,y:scene.height/2,z:Math.min(W/scene.width,H/scene.height)*.9||.5};Engine.dirty=true}
+function show(id,v){const p=$('#'+id),on=v??p.classList.contains('hide');p.classList.toggle('hide',!on);if(on&&innerWidth<=760&&id!=='bottom')$(id==='left'?'#right':'#left').classList.add('hide');const s={left:'#sl',right:'#sr',bottom:'#sb'}[id];$(s).classList.toggle('hide',!on)}
+function download(){const a=el('a',{href:URL.createObjectURL(new Blob([ser()],{type:'application/json'})),download:'project.nova.json'});a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);log('Проект сохранён в файл')}
+function pick(accept,fn){const f=$('#fp');f.accept=accept;f.value='';f.onchange=()=>f.files[0]&&fn(f.files[0]);f.click()}
+function open(){pick('.json',f=>f.text().then(s=>{stop();apply(s);commit();refresh();fit();log('Проект открыт')}).catch(e=>log('Ошибка открытия: '+e.message)))}
+function importImage(){pick('image/*',f=>{const r=new FileReader();r.onload=()=>{const id=Resources.add(f.name,r.result),o=scene.find(sel);if(o&&o.type==='sprite')o.res=id;commit();tab='res';show('bottom',true);refresh()};r.readAsDataURL(f)})}
+function fresh(){stop();scene=new Scene();Resources.data={};sel=null;commit();refresh();fit();log('Новый проект (можно отменить)')}
+const soon=n=>()=>{show('bottom',true);tab='log';log(n+': пока не реализовано')};
+const props=()=>{sel=null;show('right',true);refresh()};
+const menus={
+'Файл':[['Новый',fresh],['Открыть…',open],['Сохранить в файл',download],['Импорт картинки…',importImage],['Экспорт игры (скоро)',soon('Экспорт')]],
+'Редактирование':[['Отменить',undo],['Повторить',again],['Дублировать',dup],['Переименовать',rename],['Удалить',del]],
+'Проект':[['Свойства проекта',props],['Скрипты (скоро)',soon('Скрипты')]],
+'Сцена':[['Размер игровой области',props],['Очистить сцену',()=>{stop();scene.objects=[];sel=null;commit();refresh()}],['Несколько сцен (скоро)',soon('Несколько сцен')]],
+'Объекты':Object.keys(Types).map(k=>[Types[k].icon+' '+Types[k].label,()=>add(k)]),
+'Вид':[['Иерархия',()=>show('left')],['Инспектор',()=>show('right')],['Нижняя панель',()=>show('bottom')],['Сетка',()=>{grid=!grid;Engine.dirty=true}],['Показать всю сцену',fit]],
+'Настройки':[['Привязка к сетке вкл/выкл',()=>{snap=!snap;log('Привязка: '+(snap?'вкл':'выкл'))}],['Темы (скоро)',soon('Темы')]]};
+for(const name in menus)$('#top').append(el('button',{textContent:name,onclick(e){e.stopPropagation();const m=$('#menu'),r=this.getBoundingClientRect();m.replaceChildren(...menus[name].map(([t,f])=>el('button',{textContent:t,onclick:f})));m.style.display='flex';m.style.top=r.bottom+2+'px';m.style.left=Math.max(4,Math.min(r.left,innerWidth-m.offsetWidth-4))+'px'}}));
+addEventListener('click',()=>$('#menu').style.display='none');
+
+function toolbar(){const b=(t,f,on,title)=>el('button',{textContent:t,onclick:f,className:on?'on':'',title:title||t});
+ $('#tools').replaceChildren(b('☰',()=>show('left'),0,'Иерархия'),b('↖ Выбор',()=>{tool='select';toolbar()},tool==='select'),b('✋ Камера',()=>{tool='hand';toolbar()},tool==='hand'),b('−',()=>zoom(.8)),b('+',()=>zoom(1.25)),b('⛶',fit,0,'Вся сцена'),b('▶ Запустить',run,mode==='play'),b('⏸ Пауза',pause,mode==='pause'),b('■ Стоп',stop),b('⚙ Свойства',()=>show('right')))}
+function run(){if(mode==='edit'){play=new Scene(JSON.parse(JSON.stringify(scene)));time=0;const keep={...cam};$('#left').dataset.cam=JSON.stringify(keep);fit();log('Запуск предпросмотра')}mode='play';toolbar()}
+function pause(){if(mode==='edit')return log('Сначала запустите сцену');mode=mode==='play'?'pause':'play';Engine.dirty=true;toolbar()}
+function stop(){if(mode==='edit')return;mode='edit';play=null;cam=JSON.parse($('#left').dataset.cam);Engine.dirty=true;toolbar();log('Остановлено')}
+
+function tree(){const L=$('#left');L.replaceChildren(el('h3',{textContent:scene.name}),el('select',{style:'width:100%',onchange(){this.value&&add(this.value)}},el('option',{value:'',textContent:'+ Создать объект'}),...Object.keys(Types).map(k=>el('option',{value:k,textContent:Types[k].label}))));
+ for(const o of scene.objects){let name;
+  if(renaming===o.id){name=el('input',{value:o.name,onclick:e=>e.stopPropagation(),onkeydown(e){if(e.key==='Enter')this.blur()},onblur(){o.name=this.value.trim()||o.name;renaming=null;commit();refresh()}});setTimeout(()=>name.focus())}
+  else name=el('span',{textContent:Types[o.type].icon+' '+o.name});
+  const row=el('div',{className:'item'+(o.id===sel?' on':''),onclick(e){sel=o.id;e.detail===2?rename():refresh()}},name);
+  if(o.id===sel)row.append(el('span',{},el('button',{textContent:'✎',title:'Переименовать',onclick(e){e.stopPropagation();rename()}}),el('button',{textContent:'🗑',title:'Удалить',onclick(e){e.stopPropagation();del()}})));
+  L.append(row)}
+ if(!scene.objects.length)L.append(el('p',{textContent:'Сцена пуста. Создайте первый объект.'}))}
+function field(target,key,label,type='number'){const i=el('input',{type});
+ if(type==='checkbox')i.checked=target[key];else i.value=target[key];
+ if(key==='alpha')Object.assign(i,{min:0,max:1,step:.05,value:target[key]});
+ i.oninput=()=>{stop();let v=type==='checkbox'?i.checked:i.value;if(type==='number'||type==='range'){v=parseFloat(v);if(!isFinite(v))return;if(['w','h','width','height'].includes(key))v=Math.max(1,v)}target[key]=v;Engine.dirty=true};
+ i.onchange=()=>{commit();tree()};
+ return el('div',{className:'row'},el('label',{textContent:label}),i)}
+function inspector(){const R=$('#right'),o=scene.find(sel);
+ if(!o){const p={get v(){return project},set v(x){project=x;$('#pname').textContent=x}};
+  return R.replaceChildren(el('h3',{textContent:'Проект и сцена'}),field(p,'v','Проект','text'),field(scene,'name','Сцена','text'),field(scene,'width','Ширина'),field(scene,'height','Высота'))}
+ R.replaceChildren(el('h3',{textContent:Types[o.type].label}),field(o,'name','Название','text'),...[['x','X'],['y','Y'],['w','Ширина'],['h','Высота'],['rot','Поворот°']].map(a=>field(o,...a)),field(o,'visible','Видимость','checkbox'),field(o,'alpha','Прозрачность','range'),field(o,'color','Цвет','color'));
+ if(o.type==='text')R.append(field(o,'text','Текст','text'));
+ if(o.type==='sprite')R.append(el('button',{textContent:'Загрузить картинку…',onclick:importImage}))}
+function bottom(){const B=$('#bottom'),t=(id,n)=>el('button',{textContent:n,className:tab===id?'on':'',onclick(){tab=id;bottom()}});
+ B.replaceChildren(el('div',{className:'row'},t('log','Консоль'),t('res','Ресурсы'),el('button',{textContent:'Отладчик (скоро)',onclick:soon('Отладчик')})));
+ if(tab==='log')B.append(...logs.slice().reverse().map(x=>el('div',{textContent:x})));
+ else{B.append(el('button',{textContent:'+ Картинка',onclick:importImage}));for(const[id,r]of Object.entries(Resources.data))B.append(el('div',{className:'item',textContent:'▣ '+r.name,title:'Назначить выбранному спрайту',onclick(){const o=scene.find(sel);if(!o||o.type!=='sprite')return log('Сначала выберите спрайт');o.res=id;commit();Engine.dirty=true}}))}}
+function refresh(){$('#pname').textContent=project;tree();inspector();bottom();toolbar();Engine.dirty=true}
+
+/* Ввод: мышь и касания */
+const pts=new Map();let drag=null;
+const local=e=>{const r=cv.getBoundingClientRect();return{x:e.clientX-r.left,y:e.clientY-r.top}};
+const world=p=>({x:(p.x-W/2)/cam.z+cam.x,y:(p.y-H/2)/cam.z+cam.y});
+function zoom(k,p={x:W/2,y:H/2}){const a=world(p);cam.z=Math.min(8,Math.max(.05,cam.z*k));const b=world(p);cam.x+=a.x-b.x;cam.y+=a.y-b.y;Engine.dirty=true}
+cv.onpointerdown=e=>{cv.setPointerCapture(e.pointerId);const p=local(e);pts.set(e.pointerId,p);document.activeElement.blur();
+ if(pts.size>1){drag=null;return}
+ const w=world(p),o=tool==='select'&&mode==='edit'&&e.button===0&&Engine.hit(scene,w.x,w.y);
+ if(o){sel=o.id;drag={o,dx:o.x-w.x,dy:o.y-w.y,start:p};tree();inspector()}else drag={last:p,start:p,moved:false};Engine.dirty=true};
+cv.onpointermove=e=>{if(!pts.has(e.pointerId))return;const p=local(e),old=pts.get(e.pointerId);
+ if(pts.size===2){const q=[...pts].find(a=>a[0]!==e.pointerId)[1],d0=Math.hypot(old.x-q.x,old.y-q.y),d1=Math.hypot(p.x-q.x,p.y-q.y);cam.x-=(p.x-old.x)/2/cam.z;cam.y-=(p.y-old.y)/2/cam.z;if(d0)zoom(d1/d0,{x:(p.x+q.x)/2,y:(p.y+q.y)/2})}
+ else if(drag){const far=Math.hypot(p.x-drag.start.x,p.y-drag.start.y)>4;
+  if(drag.o){if(far||drag.moved){drag.moved=true;const w=world(p),g=snap?32:1;drag.o.x=Math.round((w.x+drag.dx)/g)*g;drag.o.y=Math.round((w.y+drag.dy)/g)*g}}
+  else{if(far)drag.moved=true;cam.x-=(p.x-drag.last.x)/cam.z;cam.y-=(p.y-drag.last.y)/cam.z;drag.last=p}}
+ pts.set(e.pointerId,p);Engine.dirty=true};
+cv.onpointerup=cv.onpointercancel=e=>{pts.delete(e.pointerId);if(drag){if(drag.o){commit();inspector()}else if(!drag.moved&&tool==='select'&&mode==='edit'){sel=null;tree();inspector();Engine.dirty=true}}drag=null};
+cv.addEventListener('wheel',e=>{e.preventDefault();zoom(e.deltaY<0?1.1:.9,local(e))},{passive:false});
+addEventListener('keydown',e=>{if(/INPUT|SELECT/.test(e.target.tagName))return;if(e.key==='Delete')del();else if(e.ctrlKey||e.metaKey){const k=e.code;if(k==='KeyZ'){e.preventDefault();e.shiftKey?again():undo()}if(k==='KeyD'){e.preventDefault();dup()}if(k==='KeyS'){e.preventDefault();download()}}});
+
+/* Размеры панелей */
+for(const[id,v,axis,sign]of[['sl','--lw','clientX',1],['sr','--rw','clientX',-1],['sb','--bh','clientY',-1]]){const s=$('#'+id);s.onpointerdown=e=>{s.setPointerCapture(e.pointerId);const start=e[axis],base=$(id==='sl'?'#left':id==='sr'?'#right':'#bottom')[id==='sb'?'offsetHeight':'offsetWidth'];s.onpointermove=m=>document.documentElement.style.setProperty(v,Math.max(60,Math.min(450,base+(m[axis]-start)*sign))+'px');s.onpointerup=s.onpointercancel=()=>s.onpointermove=null}}
+
+new ResizeObserver(()=>{dpr=Math.min(devicePixelRatio||1,2);W=cv.clientWidth;H=cv.clientHeight;cv.width=W*dpr;cv.height=H*dpr;Engine.dirty=true;if(mode!=='edit')fit()}).observe($('#view'));
+let last=0;
+function loop(t){const dt=Math.min((t-last)/1000,.05);last=t;
+ if(mode==='play'){time+=dt;Engine.update(play,dt);Engine.dirty=true}
+ if(Engine.dirty){Engine.dirty=false;const ed=mode==='edit';Engine.render(ctx,ed?scene:play,cam,W,H,dpr,ed&&{grid},sel);
+  if(!ed){ctx.setTransform(dpr,0,0,dpr,0,0);ctx.fillStyle='#fff';ctx.font='13px system-ui';ctx.fillText((mode==='play'?'▶ Игра ':'⏸ Пауза ')+time.toFixed(1)+' с',10,20)}}
+ requestAnimationFrame(loop)}
+
+try{const s=localStorage.getItem('nova1');if(s)apply(s)}catch(e){logs.push('Не удалось восстановить проект')}
+hist=[ser()];
+if(innerWidth<=760){show('left',false);show('right',false);show('bottom',false)}
+refresh();log('Nova Engine готов');requestAnimationFrame(()=>{W=cv.clientWidth;H=cv.clientHeight;fit();requestAnimationFrame(loop)});
+</script><script>
+"use strict";
+/* ===== Этап 2: объекты, скрипты, события ===== */
+const clone=o=>JSON.parse(JSON.stringify(o));
+const box=(c,o,r,fill)=>{c.fillStyle=fill;c.beginPath();c.roundRect(-o.w/2,-o.h/2,o.w,o.h,r);c.fill()};
+const label=(c,o,size)=>{c.fillStyle=o.textColor||'#fff';c.font=(o.size||size)+'px '+(o.font||'system-ui');c.textAlign='center';c.textBaseline='middle';c.fillText(o.text,0,0,o.w)};
+Types.text.draw=(c,o)=>{c.fillStyle=o.color;c.font=(o.size||o.h*.7)+'px '+(o.font||'system-ui');c.textAlign='center';c.textBaseline='middle';c.fillText(o.text,0,0,o.w)};
+Types.sprite.label='Изображение';
+const extra={button:['Кнопка','▭',160,52,'#6d5ce0',(c,o)=>{box(c,o,10,o.color);label(c,o,20)}],
+ panel:['Панель','▤',320,200,'#343a52',(c,o)=>box(c,o,12,o.color)],
+ container:['Контейнер','⬚',300,220,'#5ee6c4',(c,o,ed)=>{if(!ed)return;c.strokeStyle=o.color;c.setLineDash([8,6]);c.strokeRect(-o.w/2,-o.h/2,o.w,o.h)}],
+ game:['Игровой объект','◆',48,48,'#5ee6c4',(c,o)=>box(c,o,6,o.color)]};
+const baseCreate=Objects.create;
+for(const k in extra){const[l,icon,,,,draw]=extra[k];Types[k]={label:l,icon,draw};menus['Объекты'].push([icon+' '+l,()=>add(k)])}
+Objects.create=(type,x,y,n)=>{const o=baseCreate(type,x,y,n),e=extra[type];if(e){o.w=e[2];o.h=e[3];o.color=e[4]}if(type==='button')o.text='Кнопка';if(type==='game'&&!scene.objects.some(a=>a.name==='Player'))o.name='Player';return o};
+
+/* Буфер и порядок */
+let clip=null;
+function copy(){const o=scene.find(sel);if(o){clip=clone(o);log('Скопировано: '+o.name)}}
+function paste(src=clip){if(!src)return;stop();const n={...clone(src),id:Objects.create('empty',0,0,0).id,name:src.name+' копия',x:src.x+24,y:src.y+24};scene.objects.push(n);sel=n.id;commit();refresh()}
+dup=()=>paste(scene.find(sel));
+menus['Редактирование'][2][1]=()=>dup();
+function order(d){const a=scene.objects,i=a.findIndex(o=>o.id===sel),j=i+d;if(i<0||j<0||j>=a.length)return;stop();[a[i],a[j]]=[a[j],a[i]];commit();refresh()}
+menus['Редактирование'].push(['Копировать',copy],['Вставить',()=>paste()],['Выше',()=>order(1)],['Ниже',()=>order(-1)]);
+
+/* Инспектор и вкладки */
+let rtab='insp';
+const baseInspector=inspector,btn=(t,f,on)=>el('button',{textContent:t,onclick:f,className:on?'on':''});
+inspector=function(){const o=scene.find(sel),R=$('#right');
+ const tabs=el('div',{className:'row'},btn('Объекты',()=>show('left',true)),btn('Инспектор',()=>{rtab='insp';inspector()},rtab==='insp'),btn('Скрипты',()=>{rtab='code';inspector()},rtab==='code'));
+ if(rtab==='code'){R.replaceChildren(tabs);if(!o)return R.append('Выберите объект на сцене.');
+  (o.scripts||[]).forEach((s,i)=>R.append(el('div',{className:'row'},btn('✎ '+s.name,()=>edit(o,i)),btn('🗑',()=>{stop();o.scripts.splice(i,1);commit();inspector()}))));
+  R.append(btn('+ Новый скрипт',()=>{stop();(o.scripts||=[]).push({name:'Скрипт '+(o.scripts.length+1),code:'function start() {\n}\n\nfunction update() {\n}\n\nfunction onClick() {\n}\n'});commit();edit(o,o.scripts.length-1)}));return}
+ baseInspector();R.prepend(tabs);if(!o)return;
+ if(o.type==='button')R.append(field(o,'text','Текст','text'));
+ if(o.type==='button'||o.type==='text'){o.size||=o.type==='text'?32:20;o.font||='system-ui';
+  R.append(field(o,'size','Кегль'),el('div',{className:'row'},el('label',{textContent:'Шрифт'}),el('select',{onchange(){stop();o.font=this.value;commit();Engine.dirty=true}},...['system-ui','serif','monospace','cursive'].map(f=>el('option',{value:f,textContent:f,selected:f===o.font})))))}
+ R.append(el('div',{className:'row'},btn('Копия',()=>dup()),btn('▲ Выше',()=>order(1)),btn('▼ Ниже',()=>order(-1)),btn('🗑',del)))};
+
+/* Редактор кода */
+const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+const paint=s=>s.split(/(\/\/.*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`[^`]*`|\b(?:function|return|if|else|for|while|let|const|var|true|false|new|break)\b|\b\d+(?:\.\d+)?\b)/).map((t,i)=>i%2?`<span style="color:${/^\//.test(t)?'#7f879f':/^["'`]/.test(t)?'#8fd694':/^\d/.test(t)?'#f0a94b':'#b4a7ff'}">${esc(t)}</span>`:esc(t)).join('');
+document.head.append(el('style',{textContent:'#ed{position:fixed;inset:0;z-index:30;background:var(--bg);display:flex;flex-direction:column;padding:8px}#code{flex:1;display:flex;min-height:0;border:1px solid var(--l);font:16px/22px monospace}#code pre,#code textarea{margin:0;padding:8px;font:inherit;white-space:pre;tab-size:4}#gut{color:var(--m);text-align:right;overflow:hidden}#wrap{flex:1;position:relative;min-width:0}#wrap pre,#wrap textarea{position:absolute;inset:0;width:100%;height:100%;overflow:auto;border:0;border-radius:0}#wrap textarea{color:transparent;background:transparent;caret-color:#fff;resize:none}#err{color:#ff8b8b;min-height:20px}'}));
+function edit(o,i){stop();const s=o.scripts[i],gut=el('pre',{id:'gut'}),pre=el('pre'),err=el('div',{id:'err'}),ta=el('textarea',{value:s.code,spellcheck:false,autocapitalize:'off',autocomplete:'off'});
+ const name=el('input',{value:s.name});
+ const draw=()=>{pre.innerHTML=paint(ta.value)+'\n ';gut.textContent=ta.value.split('\n').map((_,n)=>n+1).join('\n')+'\n '};
+ ta.oninput=draw;ta.onscroll=()=>{pre.scrollTop=gut.scrollTop=ta.scrollTop;pre.scrollLeft=ta.scrollLeft};
+ ta.onkeydown=e=>{if(e.key==='Tab'){e.preventDefault();ta.setRangeText('    ',ta.selectionStart,ta.selectionEnd,'end');draw()}};
+ const save=()=>{s.code=ta.value;s.name=name.value||s.name;commit();inspector();try{new Function(s.code);err.textContent='✓ Сохранено'}catch(x){err.textContent='Сохранено, но есть ошибка синтаксиса: '+x.message}};
+ const m=el('div',{id:'ed'},el('div',{className:'row'},name,btn('Сохранить',save),btn('Закрыть',()=>{if(ta.value!==s.code&&!err.dataset.ask){err.dataset.ask=1;err.textContent='Есть несохранённые изменения. Нажмите «Закрыть» ещё раз, чтобы выйти без них.';return}m.remove()})),
+  el('div',{id:'code'},gut,el('div',{id:'wrap'},pre,ta)),err,el('small',{textContent:'API: self, ИмяОбъекта, find(имя), create(тип,x,y,имя), destroy(объект), Input.isKeyDown("W"), log(). События: start, update, onClick, onRelease, onHover, onLeave, onKey(key), onTouch. Свойства: x, y, width, height, color, visible, text.'}));
+ document.body.append(m);draw()}
+
+/* Выполнение */
+const keys=new Set();let running=[],hover=null,pressed=null;
+const Input={isKeyDown:k=>keys.has(String(k).toUpperCase())};
+const keyName=e=>(e.code.startsWith('Key')?e.code.slice(3):e.key===' '?'SPACE':e.key).toUpperCase();
+const EV=['start','update','onClick','onRelease','onHover','onLeave','onKey','onTouch'];
+const wrapObj=o=>o&&('width'in o?o:Object.defineProperties(o,{width:{get(){return o.w},set(v){o.w=v}},height:{get(){return o.h},set(v){o.h=v}}}));
+const fail=(r,x)=>{r.dead=true;log('⚠ '+r.where+': '+x.message);show('bottom',true)};
+function call(r,fn,arg){if(r.dead||!r.f[fn])return;try{r.f[fn](arg)}catch(x){fail(r,x)}}
+const emit=(o,fn,arg)=>{for(const r of running.slice())if(!o||r.o===o)call(r,fn,arg);Engine.dirty=true};
+function compile(o){for(const s of o.scripts||[]){const r={o,where:o.name+' / '+s.name,f:{}};
+ const api={self:o,Input,log:(...a)=>log(a.join(' ')),
+  find:n=>wrapObj(play.objects.find(a=>a.name===n)),
+  create(type,x=0,y=0,n){if(!Types[type])throw Error('нет типа '+type);if(play.objects.length>=2000)throw Error('слишком много объектов');const a=Objects.create(type,x,y,play.objects.length+1);if(n)a.name=n;play.objects.push(a);return wrapObj(a)},
+  destroy(a){if(!a)return;play.remove(a.id);running=running.filter(q=>q.o!==a)},
+  window:undefined,document:undefined,localStorage:undefined};
+ for(const a of play.objects)if(/^[\p{L}_$][\p{L}\p{N}_$]*$/u.test(a.name)&&!(a.name in api)&&!/^(function|return|if|else|for|while|let|const|var|new|class|this|delete|default|eval|arguments)$/.test(a.name))api[a.name]=wrapObj(a);
+ try{r.f=new Function(...Object.keys(api),s.code+'\n;return{'+EV.map(n=>`${n}:typeof ${n}==="function"?${n}:null`)+'}')(...Object.values(api));running.push(r)}catch(x){fail(r,x)}}}
+const baseRun=run,baseStop=stop;
+run=function(){const fromEdit=mode==='edit';baseRun();if(fromEdit){running=[];keys.clear();hover=pressed=null;play.objects.forEach(wrapObj);play.objects.slice().forEach(compile);emit(null,'start')}};
+stop=function(){running=[];keys.clear();baseStop()};
+Engine.systems.push(()=>{for(const r of running.slice())call(r,'update')});
+addEventListener('keydown',e=>{if(/INPUT|SELECT|TEXTAREA/.test(e.target.tagName))return;
+ if(mode!=='edit'){e.preventDefault();e.stopPropagation();const k=keyName(e);keys.add(k);if(mode==='play'&&!e.repeat)emit(null,'onKey',k);return}
+ if(e.ctrlKey||e.metaKey){if(e.code==='KeyC')copy();if(e.code==='KeyV'){e.preventDefault();paste()}}},true);
+addEventListener('keyup',e=>keys.delete(keyName(e)));addEventListener('blur',()=>keys.clear());
+
+/* Мышь, касания, маркеры размера и поворота */
+const handles=o=>{const a=o.rot*Math.PI/180,p=(x,y)=>({x:o.x+x*Math.cos(a)-y*Math.sin(a),y:o.y+x*Math.sin(a)+y*Math.cos(a)});return{size:p(o.w/2,o.h/2),rot:p(0,-o.h/2-28/cam.z)}};
+const baseRender=Engine.render;
+Engine.render=function(c,sc,cm,w,h,d,ed,id){baseRender.call(this,c,sc,cm,w,h,d,ed,id);const o=ed&&sc.find(id);if(!o)return;c.setTransform(d,0,0,d,0,0);const H2=handles(o);for(const k in H2){c.fillStyle=k==='size'?'#5ee6c4':'#f0a94b';c.beginPath();c.arc((H2[k].x-cm.x)*cm.z+w/2,(H2[k].y-cm.y)*cm.z+h/2,8,0,7);c.fill()}};
+let grip=null;const down=cv.onpointerdown,move=cv.onpointermove,up=cv.onpointerup;
+const under=e=>{const w=world(local(e));return Engine.hit(play,w.x,w.y)||null};
+cv.onpointerdown=e=>{if(mode==='pause')return;
+ if(mode==='play'){cv.setPointerCapture(e.pointerId);pressed=under(e);if(pressed){emit(pressed,'onClick');if(e.pointerType==='touch')emit(pressed,'onTouch')}return}
+ const o=scene.find(sel);if(o&&tool==='select'){const p=local(e),H2=handles(o);for(const k in H2){if(Math.hypot((H2[k].x-cam.x)*cam.z+W/2-p.x,(H2[k].y-cam.y)*cam.z+H/2-p.y)<18){cv.setPointerCapture(e.pointerId);grip={o,k};return}}}
+ down(e)};
+cv.onpointermove=e=>{if(mode==='play'){const o=under(e);if(o!==hover){if(hover)emit(hover,'onLeave');hover=o;if(o)emit(o,'onHover')}return}
+ if(!grip)return move(e);const w=world(local(e)),o=grip.o,dx=w.x-o.x,dy=w.y-o.y,a=o.rot*Math.PI/180;
+ if(grip.k==='rot')o.rot=Math.round(Math.atan2(dy,dx)*180/Math.PI+90);else{o.w=Math.max(8,Math.round(2*Math.abs(dx*Math.cos(a)+dy*Math.sin(a))));o.h=Math.max(8,Math.round(2*Math.abs(dy*Math.cos(a)-dx*Math.sin(a))))}Engine.dirty=true};
+cv.onpointerup=cv.onpointercancel=e=>{if(mode==='play'){if(pressed)emit(pressed,'onRelease');pressed=null;if(e.pointerType==='touch'&&hover){emit(hover,'onLeave');hover=null}return}
+ if(grip){grip=null;commit();inspector();return}up(e)};
+try{const s=localStorage.getItem('nova1');if(s){apply(s);hist=[ser()]}}catch(e){log('Не удалось восстановить проект')}
+refresh();
+</script>
+<script>
+"use strict";
+/* ===== Этап 3: обучение, компактный редактор, справочник ===== */
+document.querySelector('meta[name=viewport]').content='width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover';
+document.head.append(el('style',{textContent:'#code{font:13px/18px monospace;-webkit-text-size-adjust:100%}#code pre,#code textarea{padding:3px 5px}@media(max-width:760px){#code{font-size:11px;line-height:15px}#code textarea{font-size:11px}}#learn{position:fixed;inset:0;z-index:25;background:var(--bg);overflow:auto;padding:10px}#learn>div{max-width:760px;margin:auto}#learn pre{background:var(--p);padding:8px;border-radius:6px;white-space:pre-wrap;font-size:12px}#learn textarea{width:100%;height:120px;background:#12141b;color:var(--t);border:1px solid var(--l);font:12px/17px monospace}#learn iframe{width:100%;height:160px;background:#fff;border:0;border-radius:6px}#learn progress{width:100%}#learn p{line-height:1.55}#ref{max-height:40%;overflow:auto;background:var(--p);padding:6px;flex:none}'}));
+
+/* [название, объяснение, [[строка, разбор]], задание, селектор, минимум, подсказка] */
+const HTML=[
+['Что такое HTML','HTML — язык разметки. Он не выполняет действия, а описывает, из чего состоит страница: где заголовок, где текст, где картинка. Браузер читает разметку сверху вниз и рисует страницу.',[['<h1>Моя игра</h1>','крупный главный заголовок'],['<p>Добро пожаловать!</p>','абзац обычного текста']],'Создай заголовок h1 с любым текстом.','h1',1,'Нужны <h1> в начале и </h1> в конце.'],
+['Структура HTML-документа','У полной страницы есть каркас. В head лежит служебная информация, которую не видно на странице, в body — всё, что видит человек.',[['<!DOCTYPE html>','говорит браузеру, что это современный HTML'],['<html>','корень страницы'],['<head><title>Игра</title></head>','title — название вкладки'],['<body>Привет</body>','видимое содержимое'],['</html>','конец страницы']],'Напиши каркас с title внутри head.','head title',1,'Тег <title> пишется между <head> и </head>.'],
+['Теги','Тег — это команда в угловых скобках. Обычно тегов два: открывающий и закрывающий (с косой чертой). Теги можно вкладывать друг в друга, закрывать их нужно в обратном порядке. Атрибуты уточняют тег.',[['<p title="подсказка">','открывающий тег с атрибутом title'],['Это <b>важно</b>','тег b внутри абзаца делает слово жирным'],['</p>','закрывающий тег']],'Сделай абзац p с жирным словом внутри.','p b',1,'Помести <b>слово</b> между <p> и </p>.'],
+['Заголовки','Есть шесть уровней: от h1 (самый важный) до h6. Это как оглавление книги: название, главы, подглавы. Уровень выбирают по смыслу, а не по размеру шрифта.',[['<h1>Мир Nova</h1>','название страницы'],['<h2>Персонажи</h2>','раздел'],['<h3>Герой</h3>','подраздел']],'Создай h1 и h2.','body:has(h1):has(h2)',1,'Нужны оба тега: h1 и h2.'],
+['Абзацы','Тег p объединяет предложения в абзац. Обычный перенос строки в коде браузер считает пробелом. Для переноса внутри абзаца есть br, у него нет закрывающего тега.',[['<p>Первый абзац.</p>','отдельный блок текста'],['<p>Строка<br>вторая</p>','br переносит строку']],'Напиши два абзаца.','p',2,'Каждый абзац — своя пара <p></p>.'],
+['Кнопки','Тег button рисует кнопку. Сама по себе она ничего не делает: действие задаётся на JavaScript.',[['<button>Играть</button>','кнопка с подписью'],['<button disabled>Скоро</button>','disabled выключает кнопку']],'Создай кнопку с подписью.','button:not(:empty)',1,'Напиши текст между <button> и </button>.'],
+['Изображения','Тег img показывает картинку и не закрывается. src — адрес файла, alt — описание на случай, если картинка не загрузится, width — ширина.',[['<img src="hero.png"','откуда взять картинку'],[' alt="Герой" width="120">','описание и ширина в пикселях']],'Добавь img с атрибутами src и alt (файла может не быть).','img[src][alt]',1,'В теге нужны и src="...", и alt="...".'],
+['Ссылки','Тег a создаёт ссылку. Адрес указывают в href. target="_blank" открывает её в новой вкладке.',[['<a href="https://example.com">Сайт</a>','текст «Сайт» ведёт по адресу']],'Создай ссылку с href.','a[href]',1,'Адрес пишется так: <a href="...">.'],
+['Списки','ul — список с точками, ol — с номерами. Каждый пункт это li внутри списка.',[['<ul>','начало списка'],['  <li>Меч</li>','первый пункт'],['  <li>Щит</li>','второй пункт'],['</ul>','конец списка']],'Сделай список из трёх пунктов.','ul li, ol li',3,'Три тега <li> внутри <ul> или <ol>.'],
+['Формы','Форма собирает то, что вводит человек. input — поле, label — подпись к нему, type задаёт вид поля.',[['<form>','группа полей'],['<label>Имя <input type="text"></label>','подпись и текстовое поле'],['<button>Начать</button>','кнопка формы'],['</form>','конец формы']],'Создай форму с input и кнопкой.','form:has(input):has(button)',1,'И <input>, и <button> должны быть внутри <form>.'],
+['Контейнеры','div — коробка без собственного вида. Он группирует элементы, чтобы потом вместе оформлять и двигать их. class даёт коробке имя.',[['<div class="menu">','коробка с именем menu'],['  <h2>Меню</h2>','внутри заголовок'],['</div>','конец коробки']],'Создай div с классом и двумя элементами внутри.','div[class] > *',2,'Нужен class="..." и два тега внутри div.'],
+['Простая веб-страница','Соберём всё вместе: заголовок, описание, список и кнопку внутри контейнера. Так выглядит главный экран простой игры.',[['<div>','общий контейнер'],['<h1>Nova Quest</h1>','название'],['<p>Собери все звёзды.</p>','описание'],['<ul><li>WASD — ходить</li></ul>','управление'],['<button>Играть</button>','кнопка старта'],['</div>','конец']],'Сделай страницу с h1, p, списком и кнопкой.','body:has(h1):has(p):has(li):has(button)',1,'Нужны все четыре: h1, p, li, button.']];
+const PLAN={'CSS':'Что такое CSS,Подключение CSS,Цвета,Фоны,Размеры,Отступы,Границы,Скругления,Шрифты,Позиционирование,Flexbox,Красивый интерфейс','JavaScript':'Что такое JavaScript,Переменные,Типы данных,Математика,Условия,Циклы,Функции,Массивы,Объекты,События,Игровые объекты Nova,Интерактивный проект'};
+
+let prog={done:{},draft:{},cur:0};
+try{Object.assign(prog,JSON.parse(localStorage.getItem('nova_learn')))}catch(e){}
+const keep=()=>{try{localStorage.setItem('nova_learn',JSON.stringify(prog))}catch(e){log('Прогресс не удалось сохранить')}};
+function learn(course='HTML'){stop();$('#learn')?.remove();const body=el('div'),root=el('div',{id:'learn'},body);document.body.append(root);
+ const n=Object.keys(prog.done).length;
+ body.append(el('div',{className:'row'},...['HTML','CSS','JavaScript'].map(c=>btn(c,()=>learn(c),c===course)),btn('Закрыть',()=>root.remove())),
+  el('div',{textContent:`HTML: ${Math.round(n/12*100)}% · CSS: 0% · JavaScript: 0% · всего ${Math.round(n/36*100)}%`}),el('progress',{max:36,value:n}));
+ if(course!=='HTML')return body.append(el('p',{textContent:'Уроки этого курса пока в разработке. План:'}),el('ol',{},...PLAN[course].split(',').map(t=>el('li',{textContent:t}))));
+ const i=prog.cur,[title,text,lines,task,selector,min,hint]=HTML[i];
+ const go=k=>{prog.cur=k;keep();learn()};
+ body.append(el('select',{style:'width:100%',onchange(){go(+this.value)}},...HTML.map((l,k)=>el('option',{value:k,selected:k===i,textContent:(prog.done[k]?'✓ ':'')+(k+1)+'. '+l[0]}))));
+ const ta=el('textarea',{value:prog.draft[i]||'',spellcheck:false,autocapitalize:'off',placeholder:'Пиши код здесь'}),view=el('iframe',{sandbox:'',title:'Результат'}),msg=el('p');
+ ta.oninput=()=>{prog.draft[i]=ta.value;keep()};
+ const show_=()=>view.srcdoc=ta.value;
+ const check=()=>{show_();const found=new DOMParser().parseFromString(ta.value,'text/html').querySelectorAll(selector).length;
+  const tags=[...ta.value.matchAll(/<(h[1-6]|p|b|button|a|ul|ol|li|div|form|label|title|head|body|html)\b/gi)].map(m=>m[1].toLowerCase());
+  const open=tags.find(t=>!new RegExp('</'+t+'\\s*>','i').test(ta.value));
+  if(found>=min&&!open){prog.done[i]=1;keep();msg.textContent='✓ Верно! Урок пройден.'}else msg.textContent=open?`Подсказка: закрой тег <${open}> с помощью </${open}>.`:'Подсказка: '+hint};
+ body.append(el('h2',{textContent:`Урок ${i+1}. ${title}`}),el('p',{textContent:text}),el('h3',{textContent:'Пример'}),el('pre',{textContent:lines.map(l=>l[0]).join('\n')}),
+  el('h3',{textContent:'Разбор по строкам'}),...lines.map(l=>el('div',{},el('pre',{textContent:l[0]}),el('small',{textContent:l[1]}))),
+  el('div',{className:'row'},btn('Попробовать пример',()=>{ta.value=lines.map(l=>l[0]).join('\n');ta.oninput();show_()})),
+  el('h3',{textContent:'Задание'}),el('p',{textContent:task}),ta,el('div',{className:'row'},btn('Запустить',show_),btn('Проверить',check)),msg,view,
+  el('div',{className:'row'},btn('← Назад',()=>go(Math.max(0,i-1))),btn('Следующий урок →',()=>go(Math.min(11,i+1)))))}
+
+/* Справочник */
+const REF=[['self','объект, которому принадлежит скрипт','self.x += 5;','без параметров'],['ИмяОбъекта','доступ к объекту по имени без пробелов','Player.y = 300;','имя из иерархии'],['find(имя)','находит объект','find("Дверь 1").visible = false;','имя — строка'],['create(тип,x,y,имя)','создаёт объект','create("circle",100,100,"Coin");','тип: rect, circle, text, sprite, button, panel, container, game, empty; x, y — координаты'],['destroy(объект)','удаляет объект','destroy(self);','объект для удаления'],['Input.isKeyDown(клавиша)','зажата ли клавиша','if (Input.isKeyDown("W")) self.y -= 3;','"W", "SPACE", "ARROWUP"'],['log(...)','пишет в консоль','log("x =", self.x);','любые значения'],['x, y, width, height','позиция и размер','self.width = 80;','числа в пикселях'],['color, alpha, rot, visible, text','вид объекта','self.color = "#ff0000";','цвет, прозрачность 0–1, градусы, true/false, строка'],['function start()','один раз при запуске','function start() { self.x = 0; }','нет'],['function update()','каждый кадр','function update() { self.rot += 2; }','нет'],['function onClick() / onRelease()','нажатие на объект и отпускание','function onClick() { self.text = "Ой"; }','нет'],['function onHover() / onLeave()','курсор навёлся или ушёл','function onHover() { self.alpha = 0.6; }','нет'],['function onTouch()','нажатие пальцем','function onTouch() { log("тап"); }','нет'],['function onKey(key)','нажата клавиша','function onKey(key) { log(key); }','key — название клавиши']];
+const baseEdit=edit;
+edit=function(o,i){baseEdit(o,i);const m=$('#ed');m.firstChild.append(btn('Справочник',()=>{const r=$('#ref');if(r)return r.remove();m.insertBefore(el('div',{id:'ref'},...REF.map(([a,b,c,d])=>el('div',{},el('b',{textContent:a}),el('div',{textContent:b+'. Параметры: '+d}),el('code',{textContent:c}),el('hr')))),$('#code'))}))};
+
+/* Кнопки «Обучение» */
+const baseToolbar=toolbar,insp2=inspector;
+toolbar=function(){baseToolbar();$('#tools').append(btn('🎓 Обучение',()=>learn()))};
+inspector=function(){insp2();if(rtab==='code')$('#right').append(btn('🎓 Обучение',()=>learn(),true))};
+refresh();
+</script>
+</body></html>
